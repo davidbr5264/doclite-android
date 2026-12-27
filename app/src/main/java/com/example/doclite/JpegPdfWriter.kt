@@ -5,7 +5,14 @@ import java.io.OutputStream
 import java.util.Locale
 
 /** A baseline 3-channel JPEG (as written by Bitmap.compress) and its pixel size. */
-class JpegPage(val file: File, val width: Int, val height: Int)
+class JpegPage(
+    val file: File,
+    val width: Int,
+    val height: Int,
+    // Default page size: A4 short edge (595pt), long edge following the image's aspect ratio.
+    val widthPt: Float = width * 595f / minOf(width, height),
+    val heightPt: Float = height * 595f / minOf(width, height)
+)
 
 /**
  * Minimal PDF writer that embeds JPEG bytes as-is (DCTDecode): no re-encoding,
@@ -39,10 +46,8 @@ object JpegPdfWriter {
 
         pages.forEachIndexed { i, page ->
             val id = 3 + i * 3
-            // A4 short edge is 595pt; the other edge follows the image's aspect ratio.
-            val scale = 595f / minOf(page.width, page.height)
-            val w = String.format(Locale.US, "%.2f", page.width * scale)
-            val h = String.format(Locale.US, "%.2f", page.height * scale)
+            val w = String.format(Locale.US, "%.2f", page.widthPt)
+            val h = String.format(Locale.US, "%.2f", page.heightPt)
             obj(
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $w $h] " +
                     "/Resources << /XObject << /Im ${id + 2} 0 R >> >> /Contents ${id + 1} 0 R >>"

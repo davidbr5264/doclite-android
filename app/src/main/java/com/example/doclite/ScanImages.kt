@@ -98,18 +98,33 @@ fun warpAndFilter(src: Bitmap, corners: FloatArray, filter: ScanFilter): Bitmap 
 
     val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    filter.colorMatrix()?.let { paint.colorFilter = ColorMatrixColorFilter(it) }
+    // B&W is thresholded per pixel below; its colour matrix only approximates it for the preview.
+    if (filter != ScanFilter.BW_DOC) filter.colorMatrix()?.let { paint.colorFilter = ColorMatrixColorFilter(it) }
     Canvas(out).apply {
         drawColor(Color.WHITE)
         drawBitmap(src, matrix, paint)
     }
+    if (filter == ScanFilter.BW_DOC) {
+        val pixels = IntArray(w * h)
+        out.getPixels(pixels, 0, w, 0, 0, w, h)
+        adaptiveThreshold(pixels, w, h)
+        out.setPixels(pixels, 0, w, 0, 0, w, h)
+    }
     return out
 }
 
-/** False when the corners cross over or collapse, which would produce a garbled page. */
-fun isConvexQuad(c: FloatArray): Boolean = (0 until 4).all { i ->
-    val a = i * 2
-    val b = (i + 1) % 4 * 2
-    val d = (i + 2) % 4 * 2
-    (c[b] - c[a]) * (c[d + 1] - c[b + 1]) - (c[b + 1] - c[a + 1]) * (c[d] - c[b]) > 0.0001f
+fun suggestCorners(bitmap: Bitmap): FloatArray? {
+    val s = 400f / max(bitmap.width, bitmap.height)
+    val w = (bitmap.width * s).roundToInt().coerceAtLeast(2)
+    val h = (bitmap.height * s).roundToInt().coerceAtLeast(2)
+    val small = Bitmap.createScaledBitmap(bitmap, w, h, true)
+    val pixels = IntArray(w * h)
+    small.getPixels(pixels, 0, w, 0, 0, w, h)
+    return detectCorners(pixels, w, h)
+}
+
+fun rotateImage(source: File, out: File) {
+    val bitmap = loadUpright(source)
+    val turned = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, Matrix().apply { postRotate(90f) }, true)
+    saveJpeg(turned, out, 95)
 }

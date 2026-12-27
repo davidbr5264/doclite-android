@@ -32,6 +32,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.key
+import androidx.camera.core.Camera
+import androidx.compose.material3.FilterChip
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,7 +55,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 @Composable
 fun ScannerScreen(viewModel: ScanViewModel) {
     val context = LocalContext.current
-
     var hasCameraPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -62,74 +64,85 @@ fun ScannerScreen(viewModel: ScanViewModel) {
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { hasCameraPermission = it }
-    val imagePickerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent()
-    ) { uri: Uri? -> uri?.let(viewModel::importImage) }
+    val picker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetMultipleContents()
+    ) { uris: List<Uri> -> viewModel.importImages(uris) }
 
-    val pending = viewModel.pending
-    if (pending != null) {
-        BackHandler { viewModel.discardPending() }
-        val preview by produceState<Result<Bitmap>?>(null, pending) {
-            value = null
-            value = withContext(Dispatchers.IO) { runCatching { loadUpright(File(pending)) } }
+    val current = viewModel.raw.firstOrNull()
+    if (viewModel.cropping && current != null) {
+        BackHandler {
+            if (viewModel.batch || viewModel.raw.size > 1) viewModel.cropping = false
+            else viewModel.discardCurrent()
         }
-        val bitmap = preview?.getOrNull()
-        if (bitmap != null) {
-            CropAndFilterScreen(
-                imageKey = pending,
-                sourceBitmap = bitmap,
-                pageCountInQueue = viewModel.pages.size,
-                busy = viewModel.busy,
-                onRetake = viewModel::discardPending,
-                onAccept = viewModel::accept
-            )
-        } else {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                if (preview == null) {
-                    Text("Loading image...")
-                } else {
-                    Button(onClick = viewModel::discardPending) { Text("Couldn't read image. Go back") }
-                }
-            }
-        }
+        key(current) { CropCurrent(viewModel, current) }
+        return
+    }
+    if (viewModel.reviewing && viewModel.pages.isNotEmpty()) {
+        BackHandler { viewModel.addMore() }
+        ReviewScreen(viewModel)
         return
     }
 
     if (!hasCameraPermission) {
-        LaunchedEffect(Unit) {
-            permissionLauncher.launch(Manifest.permission.CAMERA)
-        }
-        Box(
-            modifier = Modifier.fillMaxSize().padding(24.dp),
-            contentAlignment = Alignment.Center
-        ) {
+        LaunchedEffect(Unit) { permissionLauncher.launch(Manifest.permission.CAMERA) }
+        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    "Camera permission is needed to scan documents.",
-                    style = MaterialTheme.typography.bodyLarge
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
-                        Text("Grant Camera")
-                    }
-                    OutlinedButton(onClick = { imagePickerLauncher.launch("image/*") }) {
-                        Text("Import Image")
-                    }
+                Text("Camera permission is needed to scan documents.")
+                Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
+                    Text("Grant Camera")
                 }
-                if (viewModel.pages.isNotEmpty()) {
-                    Button(enabled = !viewModel.busy, onClick = { viewModel.saveQueued() }) {
-                        Text("Save (${viewModel.pages.size})")
-                    }
-                }
+                OutlinedButton(onClick = { picker.launch("image/*") }) { Text("Import Images") }
+                QueueButton(viewModel)
             }
         }
         return
     }
 
-    CameraContent(viewModel, onGallery = { imagePickerLauncher.launch("image/*") })
+    CameraContent(viewModel, onGallery = { picker.launch("image/*") })
+}
+
+@Composable
+private fun CropCurrent(viewModel: ScanViewModel, path: String) {
+    val loaded by produceState<Result<Pair<Bitmap, FloatArray?>>?>(null) {
+        value = withContext(Dispatchers.Default) {
+            runCatching { loadUpright(File(path)).let { it to suggestCorners(it) } }
+        }
+    }
+    val data = loaded?.getOrNull()
+    if (data != null) {
+        CropAndFilterScreen(
+            imageKey = path,
+            sourceBitmap = data.first,
+            suggestedCorners = data.second,
+            remaining = viewModel.raw.size,
+            busy = viewModel.busy,
+            selectedFilter = viewModel.filter,
+            onFilter = { viewModel.filter = it },
+            onRetake = viewModel::discardCurrent,
+            onRotate = viewModel::rotateCurrent,
+            onAccept = viewModel::accept
+        )
+    } else {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (loaded == null) Text("Loading image...")
+            else Button(onClick = viewModel::discardCurrent) { Text("Couldn't read image. Discard") }
+        }
+    }
+}
+
+/** Goes to whatever is waiting: images to crop, or pages to review. */
+@Composable
+private fun QueueButton(viewModel: ScanViewModel) {
+    if (viewModel.raw.isNotEmpty()) {
+        Button(onClick = { viewModel.cropping = true }) { Text("Crop (${viewModel.raw.size})") }
+    } else if (viewModel.pages.isNotEmpty()) {
+        Button(onClick = { viewModel.review() }) { Text("Review (${viewModel.pages.size})") }
+    } else {
+        Text("0 pages", color = Color.Gray)
+    }
 }
 
 @Composable
@@ -137,6 +150,8 @@ private fun CameraContent(viewModel: ScanViewModel, onGallery: () -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var capturing by remember { mutableStateOf(false) }
+    var camera by remember { mutableStateOf<Camera?>(null) }
+    var torch by remember { mutableStateOf(false) }
     val previewView = remember { PreviewView(context) }
     val imageCapture = remember {
         ImageCapture.Builder()
@@ -153,7 +168,7 @@ private fun CameraContent(viewModel: ScanViewModel, onGallery: () -> Unit) {
             if (!disposed) {
                 runCatching {
                     preview.surfaceProvider = previewView.surfaceProvider
-                    future.get().bindToLifecycle(
+                    camera = future.get().bindToLifecycle(
                         lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture
                     )
                 }.onFailure { viewModel.message = "Camera unavailable" }
@@ -167,6 +182,27 @@ private fun CameraContent(viewModel: ScanViewModel, onGallery: () -> Unit) {
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(modifier = Modifier.fillMaxSize(), factory = { previewView })
+
+        Row(
+            modifier = Modifier.align(Alignment.TopCenter).padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            FilterChip(
+                selected = viewModel.batch,
+                onClick = { viewModel.batch = !viewModel.batch },
+                label = { Text("Batch", color = if (viewModel.batch) Color.Unspecified else Color.White) }
+            )
+            if (camera?.cameraInfo?.hasFlashUnit() == true) {
+                FilterChip(
+                    selected = torch,
+                    onClick = {
+                        torch = !torch
+                        camera?.cameraControl?.enableTorch(torch)
+                    },
+                    label = { Text("Torch", color = if (torch) Color.Unspecified else Color.White) }
+                )
+            }
+        }
 
         // Bottom controls bar
         Surface(
@@ -218,13 +254,7 @@ private fun CameraContent(viewModel: ScanViewModel, onGallery: () -> Unit) {
                     modifier = Modifier.size(68.dp)
                 ) {}
 
-                if (viewModel.pages.isNotEmpty()) {
-                    Button(enabled = !viewModel.busy, onClick = { viewModel.saveQueued() }) {
-                        Text(if (viewModel.busy) "..." else "Save (${viewModel.pages.size})")
-                    }
-                } else {
-                    Text("0 pages", color = Color.LightGray)
-                }
+                QueueButton(viewModel)
             }
         }
     }

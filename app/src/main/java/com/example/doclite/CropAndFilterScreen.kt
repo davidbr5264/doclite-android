@@ -5,6 +5,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,12 +48,15 @@ import kotlin.math.hypot
 fun CropAndFilterScreen(
     imageKey: String,
     sourceBitmap: Bitmap,
-    pageCountInQueue: Int,
+    suggestedCorners: FloatArray?,
+    remaining: Int,
     busy: Boolean,
+    selectedFilter: ScanFilter,
+    onFilter: (ScanFilter) -> Unit,
     onRetake: () -> Unit,
+    onRotate: () -> Unit,
     onAccept: (FloatArray, ScanFilter, Boolean) -> Unit
 ) {
-    var selectedFilter by rememberSaveable { mutableStateOf(ScanFilter.ENHANCED) }
     var activeCornerIndex by remember { mutableIntStateOf(-1) }
 
     // Normalized corner coordinates [0..1] inside the displayed image rectangle:
@@ -63,12 +68,8 @@ fun CropAndFilterScreen(
             restore = { v -> v.chunked(2).map { Offset(it[0], it[1]) }.toMutableStateList() }
         )
     ) {
-        mutableStateListOf(
-            Offset(0.08f, 0.08f),
-            Offset(0.92f, 0.08f),
-            Offset(0.92f, 0.92f),
-            Offset(0.08f, 0.92f)
-        )
+        val c = suggestedCorners ?: floatArrayOf(0.08f, 0.08f, 0.92f, 0.08f, 0.92f, 0.92f, 0.08f, 0.92f)
+        List(4) { Offset(c[it * 2], c[it * 2 + 1]) }.toMutableStateList()
     }
     val previewFilter = remember(selectedFilter) {
         selectedFilter.colorMatrix()?.let { ColorFilter.colorMatrix(ColorMatrix(it.array)) }
@@ -85,6 +86,7 @@ fun CropAndFilterScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -92,7 +94,7 @@ fun CropAndFilterScreen(
                 ScanFilter.entries.forEach { filter ->
                     FilterChip(
                         selected = selectedFilter == filter,
-                        onClick = { selectedFilter = filter },
+                        onClick = { onFilter(filter) },
                         label = { Text(filter.label) }
                     )
                 }
@@ -201,26 +203,27 @@ fun CropAndFilterScreen(
                     .padding(horizontal = 12.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedButton(
-                    onClick = onRetake,
-                    enabled = !busy,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Retake", color = Color.White)
+                OutlinedButton(onClick = onRetake, enabled = !busy) {
+                    Text("Discard", color = Color.White)
+                }
+                OutlinedButton(onClick = onRotate, enabled = !busy) {
+                    Text("Rotate", color = Color.White)
                 }
                 OutlinedButton(
                     onClick = { onAccept(flatCorners(), selectedFilter, false) },
                     enabled = !busy,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("+ Page", color = Color.White)
+                    Text(if (remaining > 1) "Next (${remaining - 1})" else "+ Page", color = Color.White)
                 }
-                Button(
-                    onClick = { onAccept(flatCorners(), selectedFilter, true) },
-                    enabled = !busy,
-                    modifier = Modifier.weight(1.3f)
-                ) {
-                    Text(if (busy) "Working..." else "Save (${pageCountInQueue + 1})")
+                if (remaining <= 1) {
+                    Button(
+                        onClick = { onAccept(flatCorners(), selectedFilter, true) },
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (busy) "..." else "Done")
+                    }
                 }
             }
         }

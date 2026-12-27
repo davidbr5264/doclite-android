@@ -5,7 +5,7 @@ plugins {
 }
 
 // Tagged CI builds pass VERSION_NAME (e.g. "v1.2.3"); other builds use the default.
-val appVersionName = System.getenv("VERSION_NAME")?.removePrefix("v")?.takeIf { it.isNotBlank() } ?: "0.2.0"
+val appVersionName = System.getenv("VERSION_NAME")?.removePrefix("v")?.takeIf { it.isNotBlank() } ?: "0.3.0"
 val versionParts = appVersionName.substringBefore('-').split('.').map { it.toIntOrNull() }
 require(versionParts.size == 3 && versionParts.all { it != null && it in 0..99 }) {
     "Version must be MAJOR.MINOR.PATCH with each part 0-99, got '$appVersionName'"

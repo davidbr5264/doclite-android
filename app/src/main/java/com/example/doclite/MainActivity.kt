@@ -136,6 +136,7 @@ fun DocLiteApp(
                     AppTab.READER -> key(activePdfUri) {
                         PdfReaderScreen(
                             pdfUri = activePdfUri,
+                            tools = scanner,
                             onSelectPdf = { activePdfUri = it },
                             onSwitchToScanner = { activeTab = AppTab.SCANNER }
                         )

@@ -2,6 +2,19 @@ package com.example.doclite
 
 import android.content.ClipData
 import android.content.Intent
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import kotlinx.coroutines.launch
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -65,11 +78,25 @@ import kotlinx.coroutines.isActive
 import kotlin.math.roundToInt
 import kotlinx.coroutines.withContext
 
+private enum class ReaderDialog { JUMP, THUMBNAILS, EXTRACT, MERGE }
+
+private val invert = ColorFilter.colorMatrix(
+    ColorMatrix(
+        floatArrayOf(
+            -1f, 0f, 0f, 0f, 255f,
+            0f, -1f, 0f, 0f, 255f,
+            0f, 0f, -1f, 0f, 255f,
+            0f, 0f, 0f, 1f, 0f
+        )
+    )
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PdfReaderScreen(
     pdfUri: Uri?,
-    onSelectPdf: (Uri) -> Unit,
+    tools: ScanViewModel,
+    onSelectPdf: (Uri?) -> Unit,
     onSwitchToScanner: () -> Unit
 ) {
     val context = LocalContext.current
@@ -87,16 +114,37 @@ fun PdfReaderScreen(
         }
     }
 
+    val recents = remember { Recents(context.applicationContext) }
+    var nightMode by remember { mutableStateOf(recents.nightMode) }
+    val initialPage = remember { pdfUri?.let(recents::lastPage) ?: 0 }
+    val listState = rememberLazyListState(initialPage)
+    val scope = rememberCoroutineScope()
+    var menuOpen by remember { mutableStateOf(false) }
+    var dialog by remember { mutableStateOf<ReaderDialog?>(null) }
+    var mergeUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    val mergeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            mergeUris = uris
+            dialog = ReaderDialog.MERGE
+        }
+    }
+
     val opened by produceState<Result<PdfSession>?>(null, pdfUri) {
         if (pdfUri == null) return@produceState
         var session: PdfSession? = null
         try {
-            withContext(Dispatchers.IO) { session = PdfSession.open(context, pdfUri) }
+            withContext(Dispatchers.IO) {
+                session = PdfSession.open(context, pdfUri)
+                recents.opened(pdfUri)
+            }
             value = Result.success(session!!)
             awaitCancellation()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (e is SecurityException || e is java.io.FileNotFoundException) recents.remove(pdfUri)
             value = Result.failure(e)
         } finally {
             session?.closeAsync()
@@ -104,6 +152,30 @@ fun PdfReaderScreen(
     }
     val session = opened?.getOrNull()
     val errorMessage = opened?.exceptionOrNull()?.let { "Unable to read PDF: ${it.message}" }
+
+    if (session != null && pdfUri != null) {
+        LaunchedEffect(session) {
+            snapshotFlow { listState.firstVisibleItemIndex }.collect { recents.setPage(pdfUri, it) }
+        }
+        val close = { dialog = null }
+        val jump: (Int) -> Unit = {
+            dialog = null
+            scope.launch { listState.scrollToItem(it) }
+        }
+        when (dialog) {
+            ReaderDialog.JUMP -> JumpDialog(session.pageCount, close, jump)
+            ReaderDialog.THUMBNAILS -> ThumbnailDialog(session, listState.firstVisibleItemIndex, close, jump)
+            ReaderDialog.EXTRACT -> NewPdfDialog("Extract pages", "Extract", session.pageCount, close) { name, pages ->
+                dialog = null
+                tools.extract(pdfUri, pages, name)
+            }
+            ReaderDialog.MERGE -> NewPdfDialog("Merge after this PDF", "Merged", null, close) { name, _ ->
+                dialog = null
+                tools.merge(listOf(pdfUri) + mergeUris, name)
+            }
+            null -> Unit
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
@@ -128,29 +200,64 @@ fun PdfReaderScreen(
                         Icon(Icons.Default.Share, contentDescription = "Share PDF")
                     }
                 }
+                if (session != null && pdfUri != null) {
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreVert, "More") }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            @Composable
+                            fun item(label: String, action: () -> Unit) = DropdownMenuItem(
+                                text = { Text(label) },
+                                onClick = {
+                                    menuOpen = false
+                                    action()
+                                }
+                            )
+                            item("Go to page") { dialog = ReaderDialog.JUMP }
+                            item("Page thumbnails") { dialog = ReaderDialog.THUMBNAILS }
+                            item(if (nightMode) "Night mode off" else "Night mode on") {
+                                nightMode = !nightMode
+                                recents.nightMode = nightMode
+                            }
+                            item("Print") {
+                                runCatching { printPdf(context, pdfUri, recents.displayName(pdfUri)) }
+                                    .onFailure { tools.message = "Couldn't print" }
+                            }
+                            item("Extract pages") { dialog = ReaderDialog.EXTRACT }
+                            item("Merge with...") { mergeLauncher.launch(arrayOf("application/pdf")) }
+                            item("Close file") { onSelectPdf(null) }
+                        }
+                    }
+                }
             }
         )
 
+        if (tools.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+
         if (pdfUri == null) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = "No PDF open",
-                        style = MaterialTheme.typography.titleMedium
-                    )
+            val files = remember { recents.list() }
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
+                item {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Button(onClick = { openPdfLauncher.launch(arrayOf("application/pdf")) }) {
                             Text("Open PDF")
                         }
-                        OutlinedButton(onClick = onSwitchToScanner) {
-                            Text("Scan Document")
-                        }
+                        OutlinedButton(onClick = onSwitchToScanner) { Text("Scan Document") }
+                    }
+                    Text(
+                        if (files.isEmpty()) "No recent files" else "Recent",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(vertical = 16.dp)
+                    )
+                }
+                items(count = files.size) { i ->
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelectPdf(files[i].uri) }
+                            .padding(vertical = 10.dp)
+                    ) {
+                        Text(files[i].name)
+                        Text("Page ${files[i].page + 1}", style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -166,14 +273,13 @@ fun PdfReaderScreen(
         } else if (session == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Opening...") }
         } else {
-            PdfPages(session)
+            PdfPages(session, listState, nightMode)
         }
     }
 }
 
 @Composable
-private fun PdfPages(session: PdfSession) {
-    val listState = rememberLazyListState()
+private fun PdfPages(session: PdfSession, listState: LazyListState, nightMode: Boolean) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
 
@@ -232,7 +338,7 @@ private fun PdfPages(session: PdfSession) {
                 }
             }
         ) {
-            items(count = session.pageCount, key = { it }) { PdfPageItem(session, it, renderWidth) }
+            items(count = session.pageCount, key = { it }) { PdfPageItem(session, it, renderWidth, nightMode) }
         }
 
         val currentPage by remember { derivedStateOf { listState.firstVisibleItemIndex + 1 } }
@@ -254,7 +360,7 @@ private fun PdfPages(session: PdfSession) {
 }
 
 @Composable
-private fun PdfPageItem(session: PdfSession, pageIndex: Int, width: Int) {
+private fun PdfPageItem(session: PdfSession, pageIndex: Int, width: Int, nightMode: Boolean) {
     val result by produceState<Result<Bitmap>?>(null, session, pageIndex, width) {
         value = withContext(Dispatchers.IO) {
             // Skip work for pages that were flung past while waiting for the renderer.
@@ -275,6 +381,7 @@ private fun PdfPageItem(session: PdfSession, pageIndex: Int, width: Int) {
                 bitmap = bitmap.asImageBitmap(),
                 contentDescription = "PDF page ${pageIndex + 1}",
                 contentScale = ContentScale.Fit,
+                colorFilter = if (nightMode) invert else null,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
