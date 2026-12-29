@@ -16,7 +16,7 @@ class JpegPage(
 
 /**
  * Minimal PDF writer that embeds JPEG bytes as-is (DCTDecode): no re-encoding,
- * and only one page's compressed bytes are in memory at a time.
+ * and JPEGs are streamed, so memory use does not grow with page size.
  */
 object JpegPdfWriter {
     fun write(out: OutputStream, pages: List<JpegPage>) {
@@ -28,12 +28,12 @@ object JpegPdfWriter {
             position += bytes.size
         }
         fun text(s: String) = raw(s.toByteArray(Charsets.ISO_8859_1))
-        fun obj(dict: String, stream: ByteArray? = null) {
+        fun obj(dict: String, stream: (() -> Unit)? = null) {
             offsets.add(position)
             text("${offsets.size} 0 obj\n$dict\n")
             if (stream != null) {
                 text("stream\n")
-                raw(stream)
+                stream()
                 text("\nendstream\n")
             }
             text("endobj\n")
@@ -53,13 +53,16 @@ object JpegPdfWriter {
                     "/Resources << /XObject << /Im ${id + 2} 0 R >> >> /Contents ${id + 1} 0 R >>"
             )
             val content = "q $w 0 0 $h 0 0 cm /Im Do Q".toByteArray()
-            obj("<< /Length ${content.size} >>", content)
-            val jpeg = page.file.readBytes()
+            obj("<< /Length ${content.size} >>") { raw(content) }
+            val length = page.file.length()
             obj(
                 "<< /Type /XObject /Subtype /Image /Width ${page.width} /Height ${page.height} " +
-                    "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.size} >>",
-                jpeg
-            )
+                    "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length $length >>"
+            ) {
+                val copied = page.file.inputStream().use { it.copyTo(out) }
+                check(copied == length) { "Page image changed while saving" }
+                position += copied
+            }
         }
 
         val xref = position

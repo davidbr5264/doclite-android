@@ -1,6 +1,5 @@
 package com.example.doclite
 
-import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,9 +18,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.withContext
 
 @Composable
 fun JumpDialog(pageCount: Int, onDismiss: () -> Unit, onJump: (Int) -> Unit) {
@@ -95,10 +91,8 @@ fun ThumbnailDialog(session: PdfSession, current: Int, onDismiss: () -> Unit, on
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(count = session.pageCount, key = { it }) { index ->
-                        val bitmap by produceState<Bitmap?>(null) {
-                            value = withContext(Dispatchers.IO) {
-                                session.render(index, 240) { isActive }?.getOrNull()
-                            }
+                        val bitmap by produceState(session.cached(index, 240)) {
+                            value = session.load(index, 240)?.getOrNull()
                         }
                         Column(Modifier.clickable { onPick(index) }, horizontalAlignment = Alignment.CenterHorizontally) {
                             Box(Modifier.fillMaxWidth().aspectRatio(0.707f).background(Color.White)) {

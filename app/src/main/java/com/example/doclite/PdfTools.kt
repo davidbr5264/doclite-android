@@ -14,6 +14,8 @@ import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -28,8 +30,15 @@ enum class PdfSize(val label: String, val longEdge: Int, val quality: Int) {
 
 private fun tempJpeg(dir: File) = File(dir, "${UUID.randomUUID()}.jpg")
 
-/** Re-encodes scan pages at the chosen size into [dir]. */
+/** Scan pages at the chosen size. New files go into [dir]; pages that need no change are used as they are. */
 fun preparePages(files: List<File>, size: PdfSize, dir: File): List<JpegPage> = files.map { file ->
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.path, bounds)
+    check(bounds.outWidth > 0 && bounds.outHeight > 0) { "Missing page image" }
+    // HIGH keeps the stored JPEG when it already fits, avoiding a second round of compression loss.
+    if (size == PdfSize.HIGH && max(bounds.outWidth, bounds.outHeight) <= size.longEdge) {
+        return@map JpegPage(file, bounds.outWidth, bounds.outHeight)
+    }
     val source = checkNotNull(BitmapFactory.decodeFile(file.path)) { "Missing page image" }
     val scale = (size.longEdge.toFloat() / max(source.width, source.height)).coerceAtMost(1f)
     val bitmap = if (scale < 1f) {
@@ -40,9 +49,10 @@ fun preparePages(files: List<File>, size: PdfSize, dir: File): List<JpegPage> = 
             true
         )
     } else source
+    if (bitmap !== source) source.recycle()
     val out = tempJpeg(dir)
     saveJpeg(bitmap, out, size.quality)
-    JpegPage(out, bitmap.width, bitmap.height)
+    JpegPage(out, bitmap.width, bitmap.height).also { bitmap.recycle() }
 }
 
 /**
@@ -91,13 +101,17 @@ fun printPdf(context: Context, uri: Uri, name: String) {
             pages: Array<out PageRange>, destination: ParcelFileDescriptor,
             signal: CancellationSignal, callback: WriteResultCallback
         ) {
-            try {
-                checkNotNull(context.contentResolver.openInputStream(uri)).use { input ->
-                    FileOutputStream(destination.fileDescriptor).use { input.copyTo(it) }
+            // Called on the main thread; copying a large or cloud-backed file there would freeze the UI.
+            Dispatchers.IO.asExecutor().execute {
+                try {
+                    checkNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+                        FileOutputStream(destination.fileDescriptor).use { input.copyTo(it) }
+                    }
+                    if (signal.isCanceled) callback.onWriteCancelled()
+                    else callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+                } catch (e: Exception) {
+                    callback.onWriteFailed(e.message)
                 }
-                callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
-            } catch (e: Exception) {
-                callback.onWriteFailed(e.message)
             }
         }
     }

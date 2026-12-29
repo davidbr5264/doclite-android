@@ -76,7 +76,9 @@ fun loadUpright(file: File): Bitmap {
         ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
         ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
     }
-    return Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+    val upright = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+    if (upright !== raw) raw.recycle()
+    return upright
 }
 
 fun saveJpeg(bitmap: Bitmap, file: File, quality: Int) {
@@ -120,11 +122,14 @@ fun suggestCorners(bitmap: Bitmap): FloatArray? {
     val small = Bitmap.createScaledBitmap(bitmap, w, h, true)
     val pixels = IntArray(w * h)
     small.getPixels(pixels, 0, w, 0, 0, w, h)
+    if (small !== bitmap) small.recycle()
     return detectCorners(pixels, w, h)
 }
 
 fun rotateImage(source: File, out: File) {
     val bitmap = loadUpright(source)
     val turned = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, Matrix().apply { postRotate(90f) }, true)
+    if (turned !== bitmap) bitmap.recycle()
     saveJpeg(turned, out, 95)
+    turned.recycle()
 }

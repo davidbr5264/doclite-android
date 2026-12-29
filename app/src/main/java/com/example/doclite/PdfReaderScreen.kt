@@ -74,7 +74,6 @@ import androidx.compose.ui.layout.layout
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.isActive
 import kotlin.math.roundToInt
 import kotlinx.coroutines.withContext
 
@@ -361,11 +360,10 @@ private fun PdfPages(session: PdfSession, listState: LazyListState, nightMode: B
 
 @Composable
 private fun PdfPageItem(session: PdfSession, pageIndex: Int, width: Int, nightMode: Boolean) {
-    val result by produceState<Result<Bitmap>?>(null, session, pageIndex, width) {
-        value = withContext(Dispatchers.IO) {
-            // Skip work for pages that were flung past while waiting for the renderer.
-            session.render(pageIndex, width) { isActive }
-        }
+    // Starting from the cache avoids a "Loading" flash and a height jump when scrolling back.
+    val cached = remember(session, pageIndex, width) { session.cached(pageIndex, width)?.let { Result.success(it) } }
+    val result by produceState(cached, session, pageIndex, width) {
+        value = session.load(pageIndex, width)
     }
     val bitmap = result?.getOrNull()
 

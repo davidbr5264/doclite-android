@@ -9,6 +9,8 @@ import android.os.ParcelFileDescriptor
 import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /**
@@ -22,14 +24,24 @@ class PdfSession private constructor(
 ) {
     val pageCount = renderer.pageCount
     private var closed = false
+    // Renders wait in a coroutine queue instead of each blocking an IO thread on the lock.
+    private val renderQueue = Dispatchers.IO.limitedParallelism(1)
     private val cache = object : LruCache<String, Bitmap>(
         (Runtime.getRuntime().maxMemory() / 6).coerceAtMost(96L shl 20).toInt()
     ) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
 
+    /** A page that is already rendered. Never waits for the renderer. */
+    fun cached(index: Int, width: Int): Bitmap? = cache.get("$index@$width")
+
+    /** Returns null if the session was closed. Cancelled requests never reach the renderer. */
+    suspend fun load(index: Int, width: Int): Result<Bitmap>? =
+        cached(index, width)?.let { Result.success(it) }
+            ?: withContext(renderQueue) { render(index, width) { isActive } }
+
     @Synchronized
-    fun render(index: Int, width: Int, stillWanted: () -> Boolean): Result<Bitmap>? {
+    private fun render(index: Int, width: Int, stillWanted: () -> Boolean): Result<Bitmap>? {
         if (closed || !stillWanted()) return null
         val key = "$index@$width"
         cache.get(key)?.let { return Result.success(it) }

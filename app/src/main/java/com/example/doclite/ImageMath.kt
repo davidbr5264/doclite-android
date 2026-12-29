@@ -4,28 +4,30 @@ package com.example.doclite
 
 private fun luma(p: Int) = (((p shr 16) and 255) * 77 + ((p shr 8) and 255) * 150 + (p and 255) * 29) shr 8
 
-/** Bradley threshold: a pixel turns black when clearly darker than its neighbourhood, so shadows drop out. */
+/**
+ * Bradley threshold: a pixel turns black when clearly darker than its neighbourhood, so shadows drop out.
+ * Keeps running column sums rather than an integral image, so scratch memory is about one byte per pixel.
+ */
 fun adaptiveThreshold(pixels: IntArray, w: Int, h: Int) {
-    val gray = IntArray(w * h) { luma(pixels[it]) }
-    val sum = LongArray((w + 1) * (h + 1))
-    for (y in 0 until h) {
-        var row = 0L
-        for (x in 0 until w) {
-            row += gray[y * w + x]
-            sum[(y + 1) * (w + 1) + x + 1] = sum[y * (w + 1) + x + 1] + row
-        }
-    }
+    val gray = ByteArray(w * h) { luma(pixels[it]).toByte() }
     val r = maxOf(w, h) / 32 + 1
+    val column = IntArray(w) // sum of each column over the rows in the current window
+    fun addRow(y: Int, sign: Int) {
+        val start = y * w
+        for (x in 0 until w) column[x] += sign * (gray[start + x].toInt() and 255)
+    }
+    for (y in 0 until minOf(h, r)) addRow(y, 1)
     for (y in 0 until h) {
-        val top = maxOf(0, y - r)
-        val bottom = minOf(h, y + r + 1)
+        if (y + r < h) addRow(y + r, 1)
+        if (y - r - 1 >= 0) addRow(y - r - 1, -1)
+        val rows = minOf(h, y + r + 1) - maxOf(0, y - r)
+        var total = 0L
+        for (x in 0 until minOf(w, r)) total += column[x]
         for (x in 0 until w) {
-            val left = maxOf(0, x - r)
-            val right = minOf(w, x + r + 1)
-            val total = sum[bottom * (w + 1) + right] - sum[top * (w + 1) + right] -
-                sum[bottom * (w + 1) + left] + sum[top * (w + 1) + left]
-            val count = (right - left) * (bottom - top)
-            val dark = gray[y * w + x].toLong() * count * 100 < total * 85
+            if (x + r < w) total += column[x + r]
+            if (x - r - 1 >= 0) total -= column[x - r - 1]
+            val count = (minOf(w, x + r + 1) - maxOf(0, x - r)) * rows
+            val dark = (gray[y * w + x].toInt() and 255).toLong() * count * 100 < total * 85
             pixels[y * w + x] = if (dark) -0x1000000 else -1
         }
     }
